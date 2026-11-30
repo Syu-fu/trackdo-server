@@ -22,6 +22,7 @@ struct Row {
     value_text: Option<&'static str>,
     value_int: Option<i64>,
     value_id: bool,
+    folder_id: bool,
     /// `recurrence_start` and `recurrence_basis`.
     recurrence: Option<(&'static str, &'static str)>,
 }
@@ -40,6 +41,7 @@ const fn task(
         value_text,
         value_int,
         value_id: false,
+        folder_id: false,
         recurrence: None,
     }
 }
@@ -49,6 +51,19 @@ const fn tag(field: &'static str, value_text: Option<&'static str>, value_int: O
         target: "tag",
         task_id: false,
         tag_id: true,
+        ..task(field, value_text, value_int)
+    }
+}
+
+const fn folder(
+    field: &'static str,
+    value_text: Option<&'static str>,
+    value_int: Option<i64>,
+) -> Row {
+    Row {
+        target: "folder",
+        task_id: false,
+        folder_id: true,
         ..task(field, value_text, value_int)
     }
 }
@@ -105,14 +120,20 @@ async fn insert_v1(pool: &SqlitePool, seq: i64, row: Row) {
     .unwrap();
 }
 
-/// A row without a recurrence leaves its columns out, so it fits databases
-/// from before they were added too.
+/// A row without a recurrence or a folder leaves their columns out, so it
+/// fits databases from before they were added too.
 async fn insert(pool: &SqlitePool, seq: i64, row: Row) -> Result<(), sqlx::Error> {
     let id = |present: bool| present.then(|| ID.to_vec());
-    let (columns, values) = match row.recurrence {
-        Some(_) => (", recurrence_start, recurrence_basis", ", ?, ?"),
-        None => ("", ""),
-    };
+    let mut columns = String::new();
+    let mut values = String::new();
+    if row.recurrence.is_some() {
+        columns.push_str(", recurrence_start, recurrence_basis");
+        values.push_str(", ?, ?");
+    }
+    if row.folder_id {
+        columns.push_str(", folder_id");
+        values.push_str(", ?");
+    }
     let sql = format!(
         "INSERT INTO ops (user_id, seq, op_id, hlc_wall_ms, hlc_counter, hlc_device, \
                           target, task_id, entry_id, tag_id, field, value_text, value_int, \
@@ -134,6 +155,11 @@ async fn insert(pool: &SqlitePool, seq: i64, row: Row) -> Result<(), sqlx::Error
     let query = match row.recurrence {
         Some((start, basis)) => query.bind(start).bind(basis),
         None => query,
+    };
+    let query = if row.folder_id {
+        query.bind(ID.to_vec())
+    } else {
+        query
     };
     query.execute(pool).await.map(|_| ())
 }
@@ -214,6 +240,13 @@ const fn without_task(row: Row) -> Row {
     }
 }
 
+const fn with_folder(row: Row) -> Row {
+    Row {
+        folder_id: true,
+        ..row
+    }
+}
+
 const fn recurring(row: Row, start: &'static str, basis: &'static str) -> Row {
     Row {
         recurrence: Some((start, basis)),
@@ -224,7 +257,7 @@ const fn recurring(row: Row, start: &'static str, basis: &'static str) -> Row {
 const WEEKLY: Option<&str> = Some("FREQ=WEEKLY;BYDAY=MO,TH");
 
 /// Every shape a valid op is stored as.
-const ACCEPTED: [Row; 40] = [
+const ACCEPTED: [Row; 49] = [
     V1_ROWS[0],
     V1_ROWS[1],
     V1_ROWS[2],
@@ -265,9 +298,18 @@ const ACCEPTED: [Row; 40] = [
     task("estimate", None, None),
     task("occurrence_start", None, Some(1_730_100_000_000)),
     task("occurrence_start", None, Some(-1)),
+    task("paused", None, Some(1)),
+    task("paused", None, Some(0)),
+    with_value_id(task("folder", None, None)),
+    task("folder", None, None),
+    folder("name", Some("work"), None),
+    folder("deleted", None, Some(1)),
+    folder("color", Some("blue"), None),
+    folder("color", None, None),
+    folder("position", Some("V"), None),
 ];
 
-const REJECTED: [Row; 35] = [
+const REJECTED: [Row; 56] = [
     without_task(task("title", Some("a"), None)),
     with_tag(task("title", Some("a"), None)),
     with_value_id(task("title", Some("a"), None)),
@@ -306,6 +348,33 @@ const REJECTED: [Row; 35] = [
     recurring(task("estimate", None, Some(90)), "2026-11-02", "due"),
     task("occurrence_start", None, None),
     task("occurrence_start", Some("5"), Some(5)),
+    task("paused", None, Some(2)),
+    task("paused", None, None),
+    task("paused", Some("1"), Some(1)),
+    with_value_id(task("paused", None, Some(1))),
+    task("folder", Some("x"), None),
+    task("folder", None, Some(1)),
+    with_folder(task("title", Some("a"), None)),
+    with_folder(task("folder", None, None)),
+    with_folder(entry("started_at", Some(5))),
+    with_folder(tag("name", Some("work"), None)),
+    Row {
+        folder_id: false,
+        ..folder("name", Some("work"), None)
+    },
+    Row {
+        task_id: true,
+        ..folder("name", Some("work"), None)
+    },
+    with_tag(folder("name", Some("work"), None)),
+    with_value_id(folder("name", Some("work"), None)),
+    recurring(folder("name", Some("work"), None), "2026-11-02", "due"),
+    folder("name", None, None),
+    folder("deleted", None, Some(2)),
+    folder("color", Some("teal"), None),
+    folder("position", None, None),
+    folder("position", Some("V"), Some(1)),
+    folder("title", Some("a"), None),
 ];
 
 /// The columns of `ops`, in table order.
@@ -357,6 +426,11 @@ async fn keeps_the_ops_stored_by_v0_4() {
 #[tokio::test]
 async fn keeps_the_ops_stored_by_v0_5() {
     assert_rows_kept_from(4, &ACCEPTED[..35]).await;
+}
+
+#[tokio::test]
+async fn keeps_the_ops_stored_by_v0_6() {
+    assert_rows_kept_from(5, &ACCEPTED[..40]).await;
 }
 
 #[tokio::test]
