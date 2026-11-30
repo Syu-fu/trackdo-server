@@ -1,9 +1,11 @@
 use proptest::prelude::*;
 use trackdo_core::date::Date;
 use trackdo_core::estimate::{Estimate, MAX_ESTIMATE_MINUTES};
+use trackdo_core::folder::{FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::note::Note;
 use trackdo_core::op::{Op, OpId, Seq};
+use trackdo_core::position::Position;
 use trackdo_core::recurrence::{Recurrence, RecurrenceBasis};
 use trackdo_core::rrule::RRule;
 use trackdo_core::tag::{TagChange, TagColor, TagId, TagName};
@@ -372,6 +374,32 @@ async fn reports_tag_names_not_stored_as_written() {
     assert_corrupt_after(op, "UPDATE ops SET value_text = ' a'").await;
 }
 
+fn folder_op(change: FolderChange) -> Op {
+    Op::folder(
+        OpId(1),
+        FolderId(4),
+        Hlc::new(1_000, 0, DeviceId(9)),
+        change,
+    )
+}
+
+#[tokio::test]
+async fn reports_folder_names_not_stored_as_written() {
+    let name = FolderChange::Name(FolderName::new("a").unwrap());
+
+    assert_corrupt_after(folder_op(name), "UPDATE ops SET value_text = ' a'").await;
+}
+
+#[tokio::test]
+async fn reports_folder_positions_no_position_has() {
+    for stored in ["", "V0", "V-"] {
+        let position = FolderChange::Position(Position::parse("V").unwrap());
+        let update = format!("UPDATE ops SET value_text = '{stored}'");
+
+        assert_corrupt_after(folder_op(position), &update).await;
+    }
+}
+
 fn weekly() -> TaskChange {
     let rule = RRule::parse("FREQ=WEEKLY;BYDAY=MO,TH").unwrap();
     let start = Date::new(2026, 11, 2).unwrap();
@@ -459,6 +487,8 @@ fn any_task_change() -> impl Strategy<Value = TaskChange> {
         )
         .prop_map(TaskChange::Estimate),
         any::<u64>().prop_map(|start| TaskChange::OccurrenceStart(Timestamp(start))),
+        any::<bool>().prop_map(TaskChange::Paused),
+        prop::option::of(any::<u128>().prop_map(FolderId)).prop_map(TaskChange::Folder),
     ]
 }
 
@@ -490,6 +520,18 @@ fn any_tag_change() -> impl Strategy<Value = TagChange> {
     ]
 }
 
+fn any_folder_change() -> impl Strategy<Value = FolderChange> {
+    prop_oneof![
+        "[a-zあ-ん]{1,8}( [a-z]{1,8})?"
+            .prop_map(|s| FolderChange::Name(FolderName::new(&s).unwrap())),
+        any::<bool>().prop_map(FolderChange::Deleted),
+        prop::option::of(prop::sample::select(TagColor::ALL.to_vec()))
+            .prop_map(FolderChange::Color),
+        "[0-9A-Za-z]{0,7}[1-9A-Za-z]"
+            .prop_map(|s| FolderChange::Position(Position::parse(&s).unwrap())),
+    ]
+}
+
 fn any_entry_change() -> impl Strategy<Value = TimeEntryChange> {
     let time = any::<u64>().prop_map(Timestamp);
     prop_oneof![
@@ -514,7 +556,9 @@ fn any_op() -> impl Strategy<Value = Op> {
         });
     let tag = (any::<u128>(), any::<u128>(), any_hlc(), any_tag_change())
         .prop_map(|(op, tag, hlc, change)| Op::tag(OpId(op), TagId(tag), hlc, change));
-    prop_oneof![task, entry, tag]
+    let folder = (any::<u128>(), any::<u128>(), any_hlc(), any_folder_change())
+        .prop_map(|(op, folder, hlc, change)| Op::folder(OpId(op), FolderId(folder), hlc, change));
+    prop_oneof![task, entry, tag, folder]
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {

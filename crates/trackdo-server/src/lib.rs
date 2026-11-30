@@ -15,6 +15,6 @@ pub mod store;
 mod tests {
     #[test]
     fn speaks_the_pinned_protocol_version() {
-        assert_eq!(trackdo_protocol::PROTOCOL_VERSION, 7);
+        assert_eq!(trackdo_protocol::PROTOCOL_VERSION, 8);
     }
 }

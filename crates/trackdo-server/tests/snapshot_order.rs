@@ -9,8 +9,10 @@ use proptest::sample::Index;
 
 use trackdo_core::date::Date;
 use trackdo_core::estimate::Estimate;
+use trackdo_core::folder::{Folder, FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::op::{LogId, Op, OpId, OpTarget, Seq};
+use trackdo_core::position::Position;
 use trackdo_core::recurrence::{Recurrence, RecurrenceBasis};
 use trackdo_core::rrule::RRule;
 use trackdo_core::tag::{Tag, TagChange, TagColor, TagId, TagName};
@@ -44,6 +46,8 @@ fn any_task_change() -> impl Strategy<Value = TaskChange> {
         prop::option::of(prop::sample::select(vec![30, 90]))
             .prop_map(|minutes| TaskChange::Estimate(minutes.map(estimate))),
         (0u64..2).prop_map(|start| TaskChange::OccurrenceStart(Timestamp(start))),
+        any::<bool>().prop_map(TaskChange::Paused),
+        prop::option::of((0..IDS).prop_map(FolderId)).prop_map(TaskChange::Folder),
     ]
 }
 
@@ -63,6 +67,18 @@ fn any_tag_change() -> impl Strategy<Value = TagChange> {
         any::<bool>().prop_map(TagChange::Deleted),
         prop::option::of(prop::sample::select(vec![TagColor::Red, TagColor::Blue]))
             .prop_map(TagChange::Color),
+    ]
+}
+
+fn any_folder_change() -> impl Strategy<Value = FolderChange> {
+    prop_oneof![
+        prop::sample::select(vec!["a", "b"])
+            .prop_map(|name| FolderChange::Name(FolderName::new(name).unwrap())),
+        any::<bool>().prop_map(FolderChange::Deleted),
+        prop::option::of(prop::sample::select(vec![TagColor::Red, TagColor::Blue]))
+            .prop_map(FolderChange::Color),
+        prop::sample::select(vec!["V", "k"])
+            .prop_map(|position| FolderChange::Position(Position::parse(position).unwrap())),
     ]
 }
 
@@ -89,6 +105,10 @@ fn any_target() -> impl Strategy<Value = OpTarget> {
         }),
         (0..IDS, any_tag_change()).prop_map(|(tag, change)| OpTarget::Tag {
             tag_id: TagId(tag),
+            change,
+        }),
+        (0..IDS, any_folder_change()).prop_map(|(folder, change)| OpTarget::Folder {
+            folder_id: FolderId(folder),
             change,
         }),
     ]
@@ -138,11 +158,15 @@ fn batches(ops: &[Op], sizes: &[usize]) -> Vec<Vec<Op>> {
     batches
 }
 
+/// Every kind of entity, each ordered by id.
+type State = (Vec<Task>, Vec<TimeEntry>, Vec<Tag>, Vec<Folder>);
+
 /// Applies each op once, in generation order, independently of the server.
-fn expected_state(ops: &[Op]) -> (Vec<Task>, Vec<TimeEntry>, Vec<Tag>) {
+fn expected_state(ops: &[Op]) -> State {
     let mut tasks = BTreeMap::new();
     let mut entries = BTreeMap::new();
     let mut tags = BTreeMap::new();
+    let mut folders = BTreeMap::new();
     for op in ops {
         match &op.target {
             OpTarget::Task { task_id, change } => {
@@ -165,12 +189,19 @@ fn expected_state(ops: &[Op]) -> (Vec<Task>, Vec<TimeEntry>, Vec<Tag>) {
                 let tag = tags.remove(tag_id).unwrap_or_else(|| Tag::empty(*tag_id));
                 tags.insert(*tag_id, tag.apply(change, op.hlc));
             }
+            OpTarget::Folder { folder_id, change } => {
+                let folder = folders
+                    .remove(folder_id)
+                    .unwrap_or_else(|| Folder::empty(*folder_id));
+                folders.insert(*folder_id, folder.apply(change, op.hlc));
+            }
         }
     }
     (
         tasks.into_values().collect(),
         entries.into_values().collect(),
         tags.into_values().collect(),
+        folders.into_values().collect(),
     )
 }
 
@@ -200,10 +231,11 @@ proptest! {
     ) {
         let snapshot = replay(LogId(1), &store_all(&batches));
 
-        let (tasks, time_entries, tags) = expected_state(&ops);
+        let (tasks, time_entries, tags, folders) = expected_state(&ops);
         prop_assert_eq!(snapshot.tasks, tasks);
         prop_assert_eq!(snapshot.time_entries, time_entries);
         prop_assert_eq!(snapshot.tags, tags);
+        prop_assert_eq!(snapshot.folders, folders);
         let distinct = u64::try_from(ops.len()).unwrap();
         prop_assert_eq!(snapshot.seq, (distinct > 0).then_some(Seq(distinct)));
     }

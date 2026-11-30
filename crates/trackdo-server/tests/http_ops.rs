@@ -6,9 +6,11 @@ use serde_json::{Value, json};
 
 use trackdo_core::date::Date;
 use trackdo_core::estimate::Estimate;
+use trackdo_core::folder::{FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::note::{MAX_NOTE_CHARS, Note};
 use trackdo_core::op::{Op, OpId, Seq};
+use trackdo_core::position::Position;
 use trackdo_core::recurrence::{Recurrence, RecurrenceBasis};
 use trackdo_core::rrule::RRule;
 use trackdo_core::tag::{TagChange, TagColor, TagId, TagName};
@@ -141,6 +143,28 @@ async fn stores_task_attributes_and_tags() {
             hlc,
             TaskChange::OccurrenceStart(Timestamp(1_730_100_000_000)),
         ),
+        Op::task(OpId(11), TaskId(7), hlc, TaskChange::Paused(true)),
+        Op::task(
+            OpId(12),
+            TaskId(7),
+            hlc,
+            TaskChange::Folder(Some(FolderId(6))),
+        ),
+        Op::task(OpId(13), TaskId(8), hlc, TaskChange::Folder(None)),
+        Op::folder(
+            OpId(14),
+            FolderId(6),
+            hlc,
+            FolderChange::Name(FolderName::new("home").unwrap()),
+        ),
+        Op::folder(OpId(15), FolderId(6), hlc, FolderChange::Deleted(false)),
+        Op::folder(OpId(16), FolderId(6), hlc, FolderChange::Color(None)),
+        Op::folder(
+            OpId(17),
+            FolderId(6),
+            hlc,
+            FolderChange::Position(Position::parse("V").unwrap()),
+        ),
     ];
 
     let reply = post_json(&app, &wire(&ops)).await;
@@ -181,7 +205,7 @@ async fn accepts_an_empty_batch() {
 async fn requires_a_token_before_reading_the_body() {
     let (app, _) = app().await;
     let request = Request::post("/ops")
-        .header("trackdo-protocol", "7")
+        .header("trackdo-protocol", "8")
         .body(Body::from("not json"))
         .unwrap();
 

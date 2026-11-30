@@ -2,9 +2,11 @@
 
 use trackdo_core::date::Date;
 use trackdo_core::estimate::Estimate;
+use trackdo_core::folder::{FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::note::Note;
 use trackdo_core::op::{Op, OpId, OpTarget, Seq};
+use trackdo_core::position::Position;
 use trackdo_core::recurrence::Recurrence;
 use trackdo_core::tag::{TagChange, TagColor, TagId, TagName};
 use trackdo_core::task::{TaskChange, TaskId, TaskPriority, TaskStatus};
@@ -23,6 +25,7 @@ pub(super) struct OpRow {
     pub task_id: Option<Vec<u8>>,
     pub entry_id: Option<Vec<u8>>,
     pub tag_id: Option<Vec<u8>>,
+    pub folder_id: Option<Vec<u8>>,
     pub field: String,
     pub value_text: Option<String>,
     pub value_int: Option<i64>,
@@ -84,6 +87,7 @@ struct Keys {
     task: Option<u128>,
     entry: Option<u128>,
     tag: Option<u128>,
+    folder: Option<u128>,
 }
 
 impl OpRow {
@@ -98,6 +102,7 @@ impl OpRow {
                     task: Some(task_id.0),
                     entry: None,
                     tag,
+                    folder: None,
                 };
                 ("task", keys, task_value(change))
             }
@@ -110,6 +115,7 @@ impl OpRow {
                     task: Some(task_id.0),
                     entry: Some(entry_id.0),
                     tag: None,
+                    folder: None,
                 };
                 ("time_entry", keys, entry_value(change))
             }
@@ -118,8 +124,18 @@ impl OpRow {
                     task: None,
                     entry: None,
                     tag: Some(tag_id.0),
+                    folder: None,
                 };
                 ("tag", keys, tag_value(change))
+            }
+            OpTarget::Folder { folder_id, change } => {
+                let keys = Keys {
+                    task: None,
+                    entry: None,
+                    tag: None,
+                    folder: Some(folder_id.0),
+                };
+                ("folder", keys, folder_value(change))
             }
         };
         Self {
@@ -132,6 +148,7 @@ impl OpRow {
             task_id: keys.task.map(id_bytes),
             entry_id: keys.entry.map(id_bytes),
             tag_id: keys.tag.map(id_bytes),
+            folder_id: keys.folder.map(id_bytes),
             field: field.to_owned(),
             value_text: value.text,
             value_int: value.int,
@@ -158,21 +175,29 @@ impl OpRow {
             basis: self.recurrence_basis,
         };
         let tag = nullable_id(self.tag_id.as_deref())?;
+        let folder = nullable_id(self.folder_id.as_deref())?;
         let op = match (self.target.as_str(), &self.task_id, &self.entry_id) {
-            ("task", Some(task_id), None) => Op::task(
+            ("task", Some(task_id), None) if folder.is_none() => Op::task(
                 op_id,
                 TaskId(id(task_id)?),
                 hlc,
                 task_change(field, tag.map(TagId), value)?,
             ),
-            ("time_entry", Some(task_id), Some(entry_id)) if tag.is_none() => Op::time_entry(
-                op_id,
-                TimeEntryId(id(entry_id)?),
-                TaskId(id(task_id)?),
-                hlc,
-                entry_change(field, value)?,
-            ),
-            ("tag", None, None) => Op::tag(op_id, TagId(tag?), hlc, tag_change(field, value)?),
+            ("time_entry", Some(task_id), Some(entry_id)) if tag.is_none() && folder.is_none() => {
+                Op::time_entry(
+                    op_id,
+                    TimeEntryId(id(entry_id)?),
+                    TaskId(id(task_id)?),
+                    hlc,
+                    entry_change(field, value)?,
+                )
+            }
+            ("tag", None, None) if folder.is_none() => {
+                Op::tag(op_id, TagId(tag?), hlc, tag_change(field, value)?)
+            }
+            ("folder", None, None) if tag.is_none() => {
+                Op::folder(op_id, FolderId(folder?), hlc, folder_change(field, value)?)
+            }
             _ => return None,
         };
         Some((Seq(u64::try_from(self.seq).ok()?), op))
@@ -210,6 +235,20 @@ fn task_value(change: &TaskChange) -> (&'static str, Value) {
         TaskChange::OccurrenceStart(Timestamp(start)) => {
             ("occurrence_start", Value::int(Some(to_i64(*start))))
         }
+        TaskChange::Paused(paused) => ("paused", Value::flag(*paused)),
+        TaskChange::Folder(folder) => ("folder", Value::id(folder.map(|FolderId(folder)| folder))),
+    }
+}
+
+fn folder_value(change: &FolderChange) -> (&'static str, Value) {
+    match change {
+        FolderChange::Name(name) => ("name", Value::text(name.as_str())),
+        FolderChange::Deleted(deleted) => ("deleted", Value::flag(*deleted)),
+        FolderChange::Color(color) => (
+            "color",
+            color.map_or_else(Value::default, |color| Value::text(color_text(color))),
+        ),
+        FolderChange::Position(position) => ("position", Value::text(position.as_str())),
     }
 }
 
@@ -279,6 +318,8 @@ fn task_change(field: &str, tag: Option<TagId>, value: Value) -> Option<TaskChan
         ("occurrence_start", None, None, Some(start), None) => {
             Some(TaskChange::OccurrenceStart(Timestamp(to_u64(start))))
         }
+        ("paused", None, None, Some(paused), None) => flag(paused).map(TaskChange::Paused),
+        ("folder", None, None, None, folder) => Some(TaskChange::Folder(folder.map(FolderId))),
         ("tag", Some(tag), None, Some(tagged), None) => {
             flag(tagged).map(|tagged| TaskChange::Tag { tag, tagged })
         }
@@ -328,6 +369,33 @@ fn tag_change(field: &str, value: Value) -> Option<TagChange> {
         ("color", None, None, None) => Some(TagChange::Color(None)),
         ("color", Some(color), None, None) => {
             color_from(&color).map(|color| TagChange::Color(Some(color)))
+        }
+        _ => None,
+    }
+}
+
+fn folder_change(field: &str, value: Value) -> Option<FolderChange> {
+    let Value {
+        text,
+        int,
+        id: None,
+        start: None,
+        basis: None,
+    } = value
+    else {
+        return None;
+    };
+    match (field, text, int) {
+        ("name", Some(name), None) => {
+            canonical(&name, FolderName::new, FolderName::as_str).map(FolderChange::Name)
+        }
+        ("deleted", None, Some(deleted)) => flag(deleted).map(FolderChange::Deleted),
+        ("color", None, None) => Some(FolderChange::Color(None)),
+        ("color", Some(color), None) => {
+            color_from(&color).map(|color| FolderChange::Color(Some(color)))
+        }
+        ("position", Some(position), None) => {
+            canonical(&position, Position::parse, Position::as_str).map(FolderChange::Position)
         }
         _ => None,
     }

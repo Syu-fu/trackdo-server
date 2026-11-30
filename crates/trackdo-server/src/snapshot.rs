@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use trackdo_core::folder::Folder;
 use trackdo_core::op::{LogId, Op, OpTarget, Seq};
 use trackdo_core::replica::Snapshot;
 use trackdo_core::tag::Tag;
@@ -9,11 +10,12 @@ use trackdo_core::task::Task;
 use trackdo_core::time_entry::TimeEntry;
 
 /// Applies `log`, the ops of the log `log_id` in sequence order, to empty
-/// state. Tasks, time entries and tags come out ordered by id.
+/// state. Tasks, time entries, tags and folders come out ordered by id.
 pub fn replay(log_id: LogId, log: &[(Seq, Op)]) -> Snapshot {
     let mut tasks = BTreeMap::new();
     let mut entries = BTreeMap::new();
     let mut tags = BTreeMap::new();
+    let mut folders = BTreeMap::new();
     for (_, op) in log {
         match &op.target {
             OpTarget::Task { task_id, change } => {
@@ -38,6 +40,12 @@ pub fn replay(log_id: LogId, log: &[(Seq, Op)]) -> Snapshot {
                 let tag = tags.remove(tag_id).unwrap_or_else(|| Tag::empty(*tag_id));
                 tags.insert(*tag_id, tag.apply(change, op.hlc));
             }
+            OpTarget::Folder { folder_id, change } => {
+                let folder = folders
+                    .remove(folder_id)
+                    .unwrap_or_else(|| Folder::empty(*folder_id));
+                folders.insert(*folder_id, folder.apply(change, op.hlc));
+            }
         }
     }
     Snapshot {
@@ -45,12 +53,14 @@ pub fn replay(log_id: LogId, log: &[(Seq, Op)]) -> Snapshot {
         tasks: tasks.into_values().collect(),
         time_entries: entries.into_values().collect(),
         tags: tags.into_values().collect(),
+        folders: folders.into_values().collect(),
         seq: log.last().map(|(seq, _)| *seq),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use trackdo_core::folder::{Folder, FolderChange, FolderId, FolderName};
     use trackdo_core::hlc::{DeviceId, Hlc};
     use trackdo_core::op::{LogId, Op, OpId, Seq};
     use trackdo_core::replica::Snapshot;
@@ -96,6 +106,7 @@ mod tests {
                 tasks: Vec::new(),
                 time_entries: Vec::new(),
                 tags: Vec::new(),
+                folders: Vec::new(),
                 seq: None,
             }
         );
@@ -194,5 +205,38 @@ mod tests {
         ];
         assert_eq!(snapshot.tags, expected);
         assert!(snapshot.tasks.is_empty());
+    }
+
+    fn folder_name(s: &str) -> FolderChange {
+        FolderChange::Name(FolderName::new(s).unwrap())
+    }
+
+    #[test]
+    fn applies_folder_writes_in_id_order() {
+        let log = [
+            (
+                Seq(1),
+                Op::folder(OpId(1), FolderId(2), at(10), folder_name("b")),
+            ),
+            (
+                Seq(2),
+                Op::folder(OpId(2), FolderId(1), at(10), folder_name("a")),
+            ),
+            (
+                Seq(3),
+                Op::folder(OpId(3), FolderId(2), at(20), FolderChange::Deleted(true)),
+            ),
+        ];
+
+        let snapshot = replay(&log);
+
+        let expected = [
+            Folder::empty(FolderId(1)).apply(&folder_name("a"), at(10)),
+            Folder::empty(FolderId(2))
+                .apply(&folder_name("b"), at(10))
+                .apply(&FolderChange::Deleted(true), at(20)),
+        ];
+        assert_eq!(snapshot.folders, expected);
+        assert!(snapshot.tags.is_empty());
     }
 }

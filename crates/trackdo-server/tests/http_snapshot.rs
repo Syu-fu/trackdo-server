@@ -4,6 +4,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::json;
 
+use trackdo_core::folder::{Folder, FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::op::{Op, OpId, Seq};
 use trackdo_core::replica::Snapshot;
@@ -19,6 +20,7 @@ use common::{LOG, LOG_UUID, Reply, app, authorized, send};
 const TASK: TaskId = TaskId(7);
 const ENTRY: TimeEntryId = TimeEntryId(0xe);
 const TAG: TagId = TagId(0x7a);
+const FOLDER: FolderId = FolderId(0xf0);
 
 fn at(wall: u64) -> Hlc {
     Hlc::new(wall, 0, DeviceId(9))
@@ -50,7 +52,7 @@ async fn empty_log_has_no_seq() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
         reply.json(),
-        json!({ "log_id": LOG_UUID, "seq": null, "tasks": [], "time_entries": [], "tags": [] })
+        json!({ "log_id": LOG_UUID, "seq": null, "tasks": [], "time_entries": [], "tags": [], "folders": [] })
     );
 }
 
@@ -64,6 +66,8 @@ async fn replays_the_log_as_of_its_last_seq() {
     };
     let named = TagChange::Name(TagName::new("work").unwrap());
     let colored = TagChange::Color(Some(TagColor::Green));
+    let filed = TaskChange::Folder(Some(FOLDER));
+    let folder_named = FolderChange::Name(FolderName::new("home").unwrap());
     store
         .append(
             UserId::DEFAULT,
@@ -75,6 +79,8 @@ async fn replays_the_log_as_of_its_last_seq() {
                 Op::task(OpId(5), TASK, at(50), tagged.clone()),
                 Op::tag(OpId(6), TAG, at(60), named.clone()),
                 Op::tag(OpId(7), TAG, at(70), colored.clone()),
+                Op::task(OpId(8), TASK, at(80), filed.clone()),
+                Op::folder(OpId(9), FOLDER, at(90), folder_named.clone()),
             ],
         )
         .await
@@ -85,7 +91,8 @@ async fn replays_the_log_as_of_its_last_seq() {
     let task = Task::empty(TASK)
         .apply(&title("new"), at(20))
         .apply(&TaskChange::Status(TaskStatus::Done), at(30))
-        .apply(&tagged, at(50));
+        .apply(&tagged, at(50))
+        .apply(&filed, at(80));
     let entry = TimeEntry::empty(ENTRY, TASK).apply(&started, at(40));
     assert_eq!(
         snapshot,
@@ -98,7 +105,8 @@ async fn replays_the_log_as_of_its_last_seq() {
                     .apply(&named, at(60))
                     .apply(&colored, at(70))
             ],
-            seq: Some(Seq(7)),
+            folders: vec![Folder::empty(FOLDER).apply(&folder_named, at(90))],
+            seq: Some(Seq(9)),
         }
     );
 }
@@ -126,7 +134,7 @@ async fn sends_registers_with_their_clocks() {
 }
 
 #[tokio::test]
-async fn sends_the_recurrence_estimate_and_occurrence_start_of_every_task() {
+async fn sends_every_task_register_even_unwritten() {
     let (app, store) = app().await;
     store
         .append(
@@ -142,6 +150,8 @@ async fn sends_the_recurrence_estimate_and_occurrence_start_of_every_task() {
     assert_eq!(task.get("recurrence"), Some(&json!(null)));
     assert_eq!(task.get("estimate"), Some(&json!(null)));
     assert_eq!(task.get("occurrence_start"), Some(&json!(null)));
+    assert_eq!(task.get("paused"), Some(&json!(null)));
+    assert_eq!(task.get("folder"), Some(&json!(null)));
 }
 
 #[tokio::test]
