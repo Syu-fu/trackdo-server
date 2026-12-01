@@ -17,6 +17,7 @@ use crate::auth::Tokens;
 use crate::notify::Notifier;
 use crate::store::Store;
 
+mod calendar;
 mod cors;
 mod error;
 mod events;
@@ -36,6 +37,8 @@ const LAST_EVENT_ID: HeaderName = HeaderName::from_static("last-event-id");
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub tokens: Arc<Tokens>,
+    /// Read only the calendar feed; never accepted by the API.
+    pub calendar_tokens: Arc<Tokens>,
     pub store: Store,
     pub notifier: Notifier,
     /// Cancelled on shutdown, which ends open event streams.
@@ -77,6 +80,7 @@ impl FromRef<AppState> for Notifier {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .merge(calendar::routes())
         .merge(events::routes())
         .merge(ops::routes())
         .merge(snapshot::routes())

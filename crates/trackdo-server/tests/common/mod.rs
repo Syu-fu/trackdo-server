@@ -19,6 +19,8 @@ use trackdo_server::notify::Notifier;
 use trackdo_server::store::Store;
 
 pub const TOKEN: &str = "secret";
+/// Reads only the calendar feed.
+pub const CALENDAR_TOKEN: &str = "calendar-secret";
 /// The log served by [`app`].
 pub const LOG: LogId = LogId(0x0192_8f30_0000_7000_8000_0000_0000_0001);
 pub const LOG_UUID: &str = "01928f30-0000-7000-8000-000000000001";
@@ -33,6 +35,7 @@ pub async fn app_closed_by(closing: CancellationToken) -> (Router, Store) {
     let store = Store::in_memory().await.unwrap();
     let app = router(AppState {
         tokens: Arc::new(Tokens::new(vec![TokenDigest::of(TOKEN)])),
+        calendar_tokens: Arc::new(Tokens::new(vec![TokenDigest::of(CALENDAR_TOKEN)])),
         store: store.clone(),
         notifier: Notifier::default(),
         closing,

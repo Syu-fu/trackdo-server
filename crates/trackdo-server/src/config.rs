@@ -16,6 +16,8 @@ pub struct Config {
     pub listen: SocketAddr,
     pub database: PathBuf,
     pub tokens: Vec<TokenDigest>,
+    /// Tokens that only read the calendar feed, sent in its URL.
+    pub calendar_tokens: Vec<TokenDigest>,
     /// Web origins allowed to call the API from a browser.
     pub cors_origins: Vec<HeaderValue>,
 }
@@ -29,6 +31,8 @@ pub enum ConfigError {
     /// Counted from 1, so the digest itself never reaches the log.
     #[error("TRACKDO_TOKEN_HASHES entry {0} is not a hex SHA-256 digest")]
     InvalidTokenDigest(usize),
+    #[error("TRACKDO_CALENDAR_TOKEN_HASHES entry {0} is not a hex SHA-256 digest")]
+    InvalidCalendarTokenDigest(usize),
     #[error("TRACKDO_CORS_ORIGINS entry is not an origin like https://app.example: {0:?}")]
     InvalidCorsOrigin(String),
 }
@@ -37,12 +41,10 @@ impl Config {
     /// Reads the settings through `var`, e.g. `|name| std::env::var(name).ok()`.
     pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let listen = var("TRACKDO_LISTEN").unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
-        let tokens = list(var("TRACKDO_TOKEN_HASHES").as_deref())
-            .zip(1..)
-            .map(|(hex, entry)| {
-                TokenDigest::from_hex(hex).ok_or(ConfigError::InvalidTokenDigest(entry))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let tokens = digests(
+            var("TRACKDO_TOKEN_HASHES").as_deref(),
+            ConfigError::InvalidTokenDigest,
+        )?;
         if tokens.is_empty() {
             return Err(ConfigError::MissingTokens);
         }
@@ -53,11 +55,26 @@ impl Config {
             database: var("TRACKDO_DATABASE")
                 .map_or_else(|| PathBuf::from(DEFAULT_DATABASE), PathBuf::from),
             tokens,
+            calendar_tokens: digests(
+                var("TRACKDO_CALENDAR_TOKEN_HASHES").as_deref(),
+                ConfigError::InvalidCalendarTokenDigest,
+            )?,
             cors_origins: list(var("TRACKDO_CORS_ORIGINS").as_deref())
                 .map(origin)
                 .collect::<Result<_, _>>()?,
         })
     }
+}
+
+/// The digests listed in `value`; `invalid` names a malformed entry.
+fn digests(
+    value: Option<&str>,
+    invalid: fn(usize) -> ConfigError,
+) -> Result<Vec<TokenDigest>, ConfigError> {
+    list(value)
+        .zip(1..)
+        .map(|(hex, entry)| TokenDigest::from_hex(hex).ok_or(invalid(entry)))
+        .collect()
 }
 
 /// An `http(s)://host[:port]` origin, exactly as browsers send it.
@@ -117,6 +134,7 @@ mod tests {
                 listen: "127.0.0.1:8080".parse().unwrap(),
                 database: PathBuf::from("trackdo.db"),
                 tokens: vec![digest(DIGEST)],
+                calendar_tokens: Vec::new(),
                 cors_origins: Vec::new(),
             }
         );
@@ -128,6 +146,7 @@ mod tests {
             ("TRACKDO_LISTEN", "0.0.0.0:9000"),
             ("TRACKDO_DATABASE", "/data/trackdo.db"),
             ("TRACKDO_TOKEN_HASHES", &format!("{DIGEST},{OTHER}")),
+            ("TRACKDO_CALENDAR_TOKEN_HASHES", OTHER),
             (
                 "TRACKDO_CORS_ORIGINS",
                 "https://app.example, http://localhost:5173",
@@ -138,6 +157,7 @@ mod tests {
         assert_eq!(config.listen, "0.0.0.0:9000".parse().unwrap());
         assert_eq!(config.database, PathBuf::from("/data/trackdo.db"));
         assert_eq!(config.tokens, [digest(DIGEST), digest(OTHER)]);
+        assert_eq!(config.calendar_tokens, [digest(OTHER)]);
         assert_eq!(
             config.cors_origins,
             ["https://app.example", "http://localhost:5173"]
@@ -188,6 +208,17 @@ mod tests {
         let result = config(&[("TRACKDO_TOKEN_HASHES", &format!("{DIGEST},secret"))]);
 
         assert_eq!(result, Err(ConfigError::InvalidTokenDigest(2)));
+        assert!(!result.unwrap_err().to_string().contains("secret"));
+    }
+
+    #[test]
+    fn names_the_malformed_calendar_digest_without_echoing_it() {
+        let result = config(&[
+            ("TRACKDO_TOKEN_HASHES", DIGEST),
+            ("TRACKDO_CALENDAR_TOKEN_HASHES", &format!("secret,{OTHER}")),
+        ]);
+
+        assert_eq!(result, Err(ConfigError::InvalidCalendarTokenDigest(1)));
         assert!(!result.unwrap_err().to_string().contains("secret"));
     }
 

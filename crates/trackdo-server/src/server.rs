@@ -39,6 +39,7 @@ pub async fn serve(
     tracing::info!(log_id = %Uuid::from_u128(log_id.0), "serving the op log");
     let state = AppState {
         tokens: Arc::new(Tokens::new(config.tokens.clone())),
+        calendar_tokens: Arc::new(Tokens::new(config.calendar_tokens.clone())),
         store: Store::open(&config.database).await?,
         notifier: Notifier::default(),
         closing: closing.clone(),
