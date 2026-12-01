@@ -25,6 +25,7 @@ struct Row {
     folder_id: bool,
     /// `recurrence_start` and `recurrence_basis`.
     recurrence: Option<(&'static str, &'static str)>,
+    occurrence_date: Option<&'static str>,
 }
 
 const fn task(
@@ -43,6 +44,7 @@ const fn task(
         value_id: false,
         folder_id: false,
         recurrence: None,
+        occurrence_date: None,
     }
 }
 
@@ -65,6 +67,18 @@ const fn folder(
         task_id: false,
         folder_id: true,
         ..task(field, value_text, value_int)
+    }
+}
+
+const fn occurrence(
+    value_text: Option<&'static str>,
+    value_int: Option<i64>,
+    date: &'static str,
+) -> Row {
+    Row {
+        target: "occurrence",
+        occurrence_date: Some(date),
+        ..task("resolution", value_text, value_int)
     }
 }
 
@@ -120,8 +134,8 @@ async fn insert_v1(pool: &SqlitePool, seq: i64, row: Row) {
     .unwrap();
 }
 
-/// A row without a recurrence or a folder leaves their columns out, so it
-/// fits databases from before they were added too.
+/// A row without a recurrence, a folder or an occurrence date leaves their
+/// columns out, so it fits databases from before they were added too.
 async fn insert(pool: &SqlitePool, seq: i64, row: Row) -> Result<(), sqlx::Error> {
     let id = |present: bool| present.then(|| ID.to_vec());
     let mut columns = String::new();
@@ -132,6 +146,10 @@ async fn insert(pool: &SqlitePool, seq: i64, row: Row) -> Result<(), sqlx::Error
     }
     if row.folder_id {
         columns.push_str(", folder_id");
+        values.push_str(", ?");
+    }
+    if row.occurrence_date.is_some() {
+        columns.push_str(", occurrence_date");
         values.push_str(", ?");
     }
     let sql = format!(
@@ -160,6 +178,10 @@ async fn insert(pool: &SqlitePool, seq: i64, row: Row) -> Result<(), sqlx::Error
         query.bind(ID.to_vec())
     } else {
         query
+    };
+    let query = match row.occurrence_date {
+        Some(date) => query.bind(date),
+        None => query,
     };
     query.execute(pool).await.map(|_| ())
 }
@@ -247,6 +269,13 @@ const fn with_folder(row: Row) -> Row {
     }
 }
 
+const fn on(row: Row, date: &'static str) -> Row {
+    Row {
+        occurrence_date: Some(date),
+        ..row
+    }
+}
+
 const fn recurring(row: Row, start: &'static str, basis: &'static str) -> Row {
     Row {
         recurrence: Some((start, basis)),
@@ -257,7 +286,7 @@ const fn recurring(row: Row, start: &'static str, basis: &'static str) -> Row {
 const WEEKLY: Option<&str> = Some("FREQ=WEEKLY;BYDAY=MO,TH");
 
 /// Every shape a valid op is stored as.
-const ACCEPTED: [Row; 49] = [
+const ACCEPTED: [Row; 52] = [
     V1_ROWS[0],
     V1_ROWS[1],
     V1_ROWS[2],
@@ -307,9 +336,12 @@ const ACCEPTED: [Row; 49] = [
     folder("color", Some("blue"), None),
     folder("color", None, None),
     folder("position", Some("V"), None),
+    occurrence(Some("done"), Some(1_730_000_000_000), "2026-11-02"),
+    occurrence(Some("skipped"), Some(1_730_000_000_000), "2024-02-29"),
+    occurrence(Some("done"), Some(-1), "2026-11-02"),
 ];
 
-const REJECTED: [Row; 56] = [
+const REJECTED: [Row; 75] = [
     without_task(task("title", Some("a"), None)),
     with_tag(task("title", Some("a"), None)),
     with_value_id(task("title", Some("a"), None)),
@@ -375,6 +407,38 @@ const REJECTED: [Row; 56] = [
     folder("position", None, None),
     folder("position", Some("V"), Some(1)),
     folder("title", Some("a"), None),
+    Row {
+        occurrence_date: None,
+        ..occurrence(Some("done"), Some(5), "2026-11-02")
+    },
+    occurrence(Some("done"), Some(5), "2023-02-29"),
+    occurrence(Some("done"), Some(5), "2026-11-2"),
+    occurrence(Some("done"), Some(5), "2026-11-02T00:00"),
+    occurrence(Some("missed"), Some(5), "2026-11-02"),
+    occurrence(Some("Done"), Some(5), "2026-11-02"),
+    occurrence(None, Some(5), "2026-11-02"),
+    occurrence(Some("done"), None, "2026-11-02"),
+    without_task(occurrence(Some("done"), Some(5), "2026-11-02")),
+    with_tag(occurrence(Some("done"), Some(5), "2026-11-02")),
+    with_value_id(occurrence(Some("done"), Some(5), "2026-11-02")),
+    with_folder(occurrence(Some("done"), Some(5), "2026-11-02")),
+    Row {
+        entry_id: true,
+        ..occurrence(Some("done"), Some(5), "2026-11-02")
+    },
+    recurring(
+        occurrence(Some("done"), Some(5), "2026-11-02"),
+        "2026-11-02",
+        "due",
+    ),
+    Row {
+        field: "title",
+        ..occurrence(Some("done"), Some(5), "2026-11-02")
+    },
+    on(task("title", Some("a"), None), "2026-11-02"),
+    on(entry("started_at", Some(5)), "2026-11-02"),
+    on(tag("name", Some("work"), None), "2026-11-02"),
+    on(folder("name", Some("work"), None), "2026-11-02"),
 ];
 
 /// The columns of `ops`, in table order.
@@ -431,6 +495,11 @@ async fn keeps_the_ops_stored_by_v0_5() {
 #[tokio::test]
 async fn keeps_the_ops_stored_by_v0_6() {
     assert_rows_kept_from(5, &ACCEPTED[..40]).await;
+}
+
+#[tokio::test]
+async fn keeps_the_ops_stored_by_v0_7() {
+    assert_rows_kept_from(6, &ACCEPTED[..49]).await;
 }
 
 #[tokio::test]
