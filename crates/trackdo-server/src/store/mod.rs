@@ -121,8 +121,8 @@ impl Store {
         let after = after.map_or(0, |Seq(seq)| i64::try_from(seq).unwrap_or(i64::MAX));
         let rows: Vec<OpRow> = sqlx::query_as(
             "SELECT seq, op_id, hlc_wall_ms, hlc_counter, hlc_device, target, task_id, \
-                    entry_id, tag_id, folder_id, field, value_text, value_int, value_id, \
-                    recurrence_start, recurrence_basis \
+                    entry_id, tag_id, folder_id, occurrence_date, field, value_text, \
+                    value_int, value_id, recurrence_start, recurrence_basis \
              FROM ops WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?",
         )
         .bind(user.0)
@@ -160,9 +160,10 @@ async fn insert(
 ) -> Result<bool, StoreError> {
     let result = sqlx::query(
         "INSERT INTO ops (user_id, seq, op_id, hlc_wall_ms, hlc_counter, hlc_device, \
-                          target, task_id, entry_id, tag_id, folder_id, field, value_text, \
-                          value_int, value_id, recurrence_start, recurrence_basis) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                          target, task_id, entry_id, tag_id, folder_id, occurrence_date, \
+                          field, value_text, value_int, value_id, recurrence_start, \
+                          recurrence_basis) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT (user_id, op_id) DO NOTHING",
     )
     .bind(user.0)
@@ -176,6 +177,7 @@ async fn insert(
     .bind(&row.entry_id)
     .bind(&row.tag_id)
     .bind(&row.folder_id)
+    .bind(&row.occurrence_date)
     .bind(&row.field)
     .bind(&row.value_text)
     .bind(row.value_int)

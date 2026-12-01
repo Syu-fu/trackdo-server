@@ -4,6 +4,7 @@ use trackdo_core::estimate::{Estimate, MAX_ESTIMATE_MINUTES};
 use trackdo_core::folder::{FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::note::Note;
+use trackdo_core::occurrence::{OccurrenceChange, Outcome, Resolution};
 use trackdo_core::op::{Op, OpId, Seq};
 use trackdo_core::position::Position;
 use trackdo_core::recurrence::{Recurrence, RecurrenceBasis};
@@ -449,6 +450,47 @@ async fn reports_estimates_over_the_maximum() {
     assert_estimate_corrupt(60_001).await;
 }
 
+fn occurrence_op(id: u128, outcome: Outcome) -> Op {
+    let resolution = Resolution {
+        outcome,
+        at: Timestamp(1_730_000_000_000),
+    };
+    Op::occurrence(
+        OpId(id),
+        TaskId(7),
+        Date::new(2026, 11, 2).unwrap(),
+        Hlc::new(1_000, 0, DeviceId(9)),
+        OccurrenceChange::Resolution(resolution),
+    )
+}
+
+#[tokio::test]
+async fn stores_done_and_skipped_occurrences() {
+    let store = Store::in_memory().await.unwrap();
+    let written = [
+        occurrence_op(1, Outcome::Done),
+        occurrence_op(2, Outcome::Skipped),
+    ];
+    store.append(USER, &written).await.unwrap();
+
+    assert_eq!(ops(all(&store, USER).await), written);
+}
+
+#[tokio::test]
+async fn reports_occurrence_dates_out_of_range() {
+    let update = "UPDATE ops SET occurrence_date = '0000-01-01'";
+
+    assert_corrupt_after(occurrence_op(1, Outcome::Done), update).await;
+}
+
+/// The `CHECK` keeps unknown outcomes out, so one is written past it.
+#[tokio::test]
+async fn reports_unknown_outcomes() {
+    let update = "PRAGMA ignore_check_constraints = ON; UPDATE ops SET value_text = 'missed'";
+
+    assert_corrupt_after(occurrence_op(1, Outcome::Done), update).await;
+}
+
 #[tokio::test]
 async fn reports_due_dates_out_of_range() {
     let due = TaskChange::Due(Some(Date::new(2024, 1, 1).unwrap()));
@@ -532,6 +574,19 @@ fn any_folder_change() -> impl Strategy<Value = FolderChange> {
     ]
 }
 
+fn any_occurrence_change() -> impl Strategy<Value = OccurrenceChange> {
+    (
+        prop::sample::select(vec![Outcome::Done, Outcome::Skipped]),
+        any::<u64>(),
+    )
+        .prop_map(|(outcome, at)| {
+            OccurrenceChange::Resolution(Resolution {
+                outcome,
+                at: Timestamp(at),
+            })
+        })
+}
+
 fn any_entry_change() -> impl Strategy<Value = TimeEntryChange> {
     let time = any::<u64>().prop_map(Timestamp);
     prop_oneof![
@@ -558,7 +613,17 @@ fn any_op() -> impl Strategy<Value = Op> {
         .prop_map(|(op, tag, hlc, change)| Op::tag(OpId(op), TagId(tag), hlc, change));
     let folder = (any::<u128>(), any::<u128>(), any_hlc(), any_folder_change())
         .prop_map(|(op, folder, hlc, change)| Op::folder(OpId(op), FolderId(folder), hlc, change));
-    prop_oneof![task, entry, tag, folder]
+    let occurrence = (
+        any::<u128>(),
+        any::<u128>(),
+        any_date(),
+        any_hlc(),
+        any_occurrence_change(),
+    )
+        .prop_map(|(op, task, date, hlc, change)| {
+            Op::occurrence(OpId(op), TaskId(task), date, hlc, change)
+        });
+    prop_oneof![task, entry, tag, folder, occurrence]
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {

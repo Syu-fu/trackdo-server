@@ -5,6 +5,7 @@ use trackdo_core::estimate::Estimate;
 use trackdo_core::folder::{FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::note::Note;
+use trackdo_core::occurrence::{OccurrenceChange, Outcome, Resolution};
 use trackdo_core::op::{Op, OpId, OpTarget, Seq};
 use trackdo_core::position::Position;
 use trackdo_core::recurrence::Recurrence;
@@ -26,6 +27,7 @@ pub(super) struct OpRow {
     pub entry_id: Option<Vec<u8>>,
     pub tag_id: Option<Vec<u8>>,
     pub folder_id: Option<Vec<u8>>,
+    pub occurrence_date: Option<String>,
     pub field: String,
     pub value_text: Option<String>,
     pub value_int: Option<i64>,
@@ -82,12 +84,13 @@ impl Value {
     }
 }
 
-/// The ids of the entity a row writes to.
+/// The keys of the entity a row writes to.
 struct Keys {
     task: Option<u128>,
     entry: Option<u128>,
     tag: Option<u128>,
     folder: Option<u128>,
+    occurrence_date: Option<Date>,
 }
 
 impl OpRow {
@@ -103,6 +106,7 @@ impl OpRow {
                     entry: None,
                     tag,
                     folder: None,
+                    occurrence_date: None,
                 };
                 ("task", keys, task_value(change))
             }
@@ -116,6 +120,7 @@ impl OpRow {
                     entry: Some(entry_id.0),
                     tag: None,
                     folder: None,
+                    occurrence_date: None,
                 };
                 ("time_entry", keys, entry_value(change))
             }
@@ -125,6 +130,7 @@ impl OpRow {
                     entry: None,
                     tag: Some(tag_id.0),
                     folder: None,
+                    occurrence_date: None,
                 };
                 ("tag", keys, tag_value(change))
             }
@@ -134,8 +140,23 @@ impl OpRow {
                     entry: None,
                     tag: None,
                     folder: Some(folder_id.0),
+                    occurrence_date: None,
                 };
                 ("folder", keys, folder_value(change))
+            }
+            OpTarget::Occurrence {
+                task_id,
+                date,
+                change,
+            } => {
+                let keys = Keys {
+                    task: Some(task_id.0),
+                    entry: None,
+                    tag: None,
+                    folder: None,
+                    occurrence_date: Some(*date),
+                };
+                ("occurrence", keys, occurrence_value(change))
             }
         };
         Self {
@@ -149,6 +170,7 @@ impl OpRow {
             entry_id: keys.entry.map(id_bytes),
             tag_id: keys.tag.map(id_bytes),
             folder_id: keys.folder.map(id_bytes),
+            occurrence_date: keys.occurrence_date.map(date_text),
             field: field.to_owned(),
             value_text: value.text,
             value_int: value.int,
@@ -176,14 +198,17 @@ impl OpRow {
         };
         let tag = nullable_id(self.tag_id.as_deref())?;
         let folder = nullable_id(self.folder_id.as_deref())?;
+        let date = self.occurrence_date;
         let op = match (self.target.as_str(), &self.task_id, &self.entry_id) {
-            ("task", Some(task_id), None) if folder.is_none() => Op::task(
+            ("task", Some(task_id), None) if folder.is_none() && date.is_none() => Op::task(
                 op_id,
                 TaskId(id(task_id)?),
                 hlc,
                 task_change(field, tag.map(TagId), value)?,
             ),
-            ("time_entry", Some(task_id), Some(entry_id)) if tag.is_none() && folder.is_none() => {
+            ("time_entry", Some(task_id), Some(entry_id))
+                if tag.is_none() && folder.is_none() && date.is_none() =>
+            {
                 Op::time_entry(
                     op_id,
                     TimeEntryId(id(entry_id)?),
@@ -192,11 +217,20 @@ impl OpRow {
                     entry_change(field, value)?,
                 )
             }
-            ("tag", None, None) if folder.is_none() => {
+            ("tag", None, None) if folder.is_none() && date.is_none() => {
                 Op::tag(op_id, TagId(tag?), hlc, tag_change(field, value)?)
             }
-            ("folder", None, None) if tag.is_none() => {
+            ("folder", None, None) if tag.is_none() && date.is_none() => {
                 Op::folder(op_id, FolderId(folder?), hlc, folder_change(field, value)?)
+            }
+            ("occurrence", Some(task_id), None) if tag.is_none() && folder.is_none() => {
+                Op::occurrence(
+                    op_id,
+                    TaskId(id(task_id)?),
+                    date_from(&date?)?,
+                    hlc,
+                    occurrence_change(field, value)?,
+                )
             }
             _ => return None,
         };
@@ -249,6 +283,22 @@ fn folder_value(change: &FolderChange) -> (&'static str, Value) {
             color.map_or_else(Value::default, |color| Value::text(color_text(color))),
         ),
         FolderChange::Position(position) => ("position", Value::text(position.as_str())),
+    }
+}
+
+fn occurrence_value(change: &OccurrenceChange) -> (&'static str, Value) {
+    match change {
+        OccurrenceChange::Resolution(Resolution {
+            outcome,
+            at: Timestamp(at),
+        }) => (
+            "resolution",
+            Value {
+                text: Some(outcome_text(*outcome).to_owned()),
+                int: Some(to_i64(*at)),
+                ..Value::default()
+            },
+        ),
     }
 }
 
@@ -401,6 +451,26 @@ fn folder_change(field: &str, value: Value) -> Option<FolderChange> {
     }
 }
 
+fn occurrence_change(field: &str, value: Value) -> Option<OccurrenceChange> {
+    let Value {
+        text: Some(outcome),
+        int: Some(at),
+        id: None,
+        start: None,
+        basis: None,
+    } = value
+    else {
+        return None;
+    };
+    match field {
+        "resolution" => Some(OccurrenceChange::Resolution(Resolution {
+            outcome: outcome_from(&outcome)?,
+            at: Timestamp(to_u64(at)),
+        })),
+        _ => None,
+    }
+}
+
 /// `Some(None)` when all three are NULL. Like other stored text, the parts
 /// must read back exactly as written, so a rule stays in canonical form.
 fn recurrence_from(
@@ -470,6 +540,21 @@ fn priority_from(text: &str) -> Option<TaskPriority> {
         "low" => Some(TaskPriority::Low),
         "medium" => Some(TaskPriority::Medium),
         "high" => Some(TaskPriority::High),
+        _ => None,
+    }
+}
+
+const fn outcome_text(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Done => "done",
+        Outcome::Skipped => "skipped",
+    }
+}
+
+fn outcome_from(text: &str) -> Option<Outcome> {
+    match text {
+        "done" => Some(Outcome::Done),
+        "skipped" => Some(Outcome::Skipped),
         _ => None,
     }
 }

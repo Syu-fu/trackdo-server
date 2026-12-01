@@ -4,8 +4,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::json;
 
+use trackdo_core::date::Date;
 use trackdo_core::folder::{Folder, FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
+use trackdo_core::occurrence::{Occurrence, OccurrenceChange, Outcome, Resolution};
 use trackdo_core::op::{Op, OpId, Seq};
 use trackdo_core::replica::Snapshot;
 use trackdo_core::tag::{Tag, TagChange, TagColor, TagId, TagName};
@@ -52,7 +54,7 @@ async fn empty_log_has_no_seq() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
         reply.json(),
-        json!({ "log_id": LOG_UUID, "seq": null, "tasks": [], "time_entries": [], "tags": [], "folders": [] })
+        json!({ "log_id": LOG_UUID, "seq": null, "tasks": [], "time_entries": [], "tags": [], "folders": [], "occurrences": [] })
     );
 }
 
@@ -68,6 +70,11 @@ async fn replays_the_log_as_of_its_last_seq() {
     let colored = TagChange::Color(Some(TagColor::Green));
     let filed = TaskChange::Folder(Some(FOLDER));
     let folder_named = FolderChange::Name(FolderName::new("home").unwrap());
+    let due = Date::new(2026, 11, 2).unwrap();
+    let skipped = OccurrenceChange::Resolution(Resolution {
+        outcome: Outcome::Skipped,
+        at: Timestamp(95),
+    });
     store
         .append(
             UserId::DEFAULT,
@@ -81,6 +88,7 @@ async fn replays_the_log_as_of_its_last_seq() {
                 Op::tag(OpId(7), TAG, at(70), colored.clone()),
                 Op::task(OpId(8), TASK, at(80), filed.clone()),
                 Op::folder(OpId(9), FOLDER, at(90), folder_named.clone()),
+                Op::occurrence(OpId(10), TASK, due, at(100), skipped.clone()),
             ],
         )
         .await
@@ -106,7 +114,8 @@ async fn replays_the_log_as_of_its_last_seq() {
                     .apply(&colored, at(70))
             ],
             folders: vec![Folder::empty(FOLDER).apply(&folder_named, at(90))],
-            seq: Some(Seq(9)),
+            occurrences: vec![Occurrence::empty(TASK, due).apply(&skipped, at(100))],
+            seq: Some(Seq(10)),
         }
     );
 }

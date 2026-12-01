@@ -9,6 +9,7 @@ use trackdo_core::estimate::Estimate;
 use trackdo_core::folder::{FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
 use trackdo_core::note::{MAX_NOTE_CHARS, Note};
+use trackdo_core::occurrence::{OccurrenceChange, Outcome, Resolution};
 use trackdo_core::op::{Op, OpId, Seq};
 use trackdo_core::position::Position;
 use trackdo_core::recurrence::{Recurrence, RecurrenceBasis};
@@ -165,6 +166,16 @@ async fn stores_task_attributes_and_tags() {
             hlc,
             FolderChange::Position(Position::parse("V").unwrap()),
         ),
+        Op::occurrence(
+            OpId(18),
+            TaskId(7),
+            Date::new(2026, 11, 2).unwrap(),
+            hlc,
+            OccurrenceChange::Resolution(Resolution {
+                outcome: Outcome::Skipped,
+                at: Timestamp(1_730_000_000_000),
+            }),
+        ),
     ];
 
     let reply = post_json(&app, &wire(&ops)).await;
@@ -205,7 +216,7 @@ async fn accepts_an_empty_batch() {
 async fn requires_a_token_before_reading_the_body() {
     let (app, _) = app().await;
     let request = Request::post("/ops")
-        .header("trackdo-protocol", "8")
+        .header("trackdo-protocol", "9")
         .body(Body::from("not json"))
         .unwrap();
 

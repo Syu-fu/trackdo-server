@@ -1856,8 +1856,8 @@ dependencies = [
 
 [[package]]
 name = "trackdo-core"
-version = "0.8.0"
-source = "git+https://github.com/Syu-fu/trackdo-core?tag=v0.8.0#dd14ee2580faa36bb167b21ec7dab6c083f00fbd"
+version = "0.9.0"
+source = "git+https://github.com/Syu-fu/trackdo-core?tag=v0.9.0#6590ff22849155c291e34dcfab1baf49ea5191f7"
 dependencies = [
  "thiserror",
  "uuid",
@@ -1865,8 +1865,8 @@ dependencies = [
 
 [[package]]
 name = "trackdo-protocol"
-version = "0.8.0"
-source = "git+https://github.com/Syu-fu/trackdo-core?tag=v0.8.0#dd14ee2580faa36bb167b21ec7dab6c083f00fbd"
+version = "0.9.0"
+source = "git+https://github.com/Syu-fu/trackdo-core?tag=v0.9.0#6590ff22849155c291e34dcfab1baf49ea5191f7"
 dependencies = [
  "serde",
  "thiserror",

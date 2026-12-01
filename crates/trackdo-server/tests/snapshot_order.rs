@@ -11,6 +11,7 @@ use trackdo_core::date::Date;
 use trackdo_core::estimate::Estimate;
 use trackdo_core::folder::{Folder, FolderChange, FolderId, FolderName};
 use trackdo_core::hlc::{DeviceId, Hlc};
+use trackdo_core::occurrence::{Occurrence, OccurrenceChange, Outcome, Resolution};
 use trackdo_core::op::{LogId, Op, OpId, OpTarget, Seq};
 use trackdo_core::position::Position;
 use trackdo_core::recurrence::{Recurrence, RecurrenceBasis};
@@ -82,6 +83,19 @@ fn any_folder_change() -> impl Strategy<Value = FolderChange> {
     ]
 }
 
+fn any_occurrence_change() -> impl Strategy<Value = OccurrenceChange> {
+    (
+        prop::sample::select(vec![Outcome::Done, Outcome::Skipped]),
+        0u64..2,
+    )
+        .prop_map(|(outcome, at)| {
+            OccurrenceChange::Resolution(Resolution {
+                outcome,
+                at: Timestamp(at),
+            })
+        })
+}
+
 fn any_entry_change() -> impl Strategy<Value = TimeEntryChange> {
     let time = (0u64..3).prop_map(Timestamp);
     prop_oneof![
@@ -110,6 +124,13 @@ fn any_target() -> impl Strategy<Value = OpTarget> {
         (0..IDS, any_folder_change()).prop_map(|(folder, change)| OpTarget::Folder {
             folder_id: FolderId(folder),
             change,
+        }),
+        (0..IDS, 1u8..3, any_occurrence_change()).prop_map(|(task, day, change)| {
+            OpTarget::Occurrence {
+                task_id: TaskId(task),
+                date: Date::new(2026, 11, day).unwrap(),
+                change,
+            }
         }),
     ]
 }
@@ -159,7 +180,13 @@ fn batches(ops: &[Op], sizes: &[usize]) -> Vec<Vec<Op>> {
 }
 
 /// Every kind of entity, each ordered by id.
-type State = (Vec<Task>, Vec<TimeEntry>, Vec<Tag>, Vec<Folder>);
+type State = (
+    Vec<Task>,
+    Vec<TimeEntry>,
+    Vec<Tag>,
+    Vec<Folder>,
+    Vec<Occurrence>,
+);
 
 /// Applies each op once, in generation order, independently of the server.
 fn expected_state(ops: &[Op]) -> State {
@@ -167,6 +194,7 @@ fn expected_state(ops: &[Op]) -> State {
     let mut entries = BTreeMap::new();
     let mut tags = BTreeMap::new();
     let mut folders = BTreeMap::new();
+    let mut occurrences = BTreeMap::new();
     for op in ops {
         match &op.target {
             OpTarget::Task { task_id, change } => {
@@ -195,6 +223,16 @@ fn expected_state(ops: &[Op]) -> State {
                     .unwrap_or_else(|| Folder::empty(*folder_id));
                 folders.insert(*folder_id, folder.apply(change, op.hlc));
             }
+            OpTarget::Occurrence {
+                task_id,
+                date,
+                change,
+            } => {
+                let occurrence = occurrences
+                    .remove(&(*task_id, *date))
+                    .unwrap_or_else(|| Occurrence::empty(*task_id, *date));
+                occurrences.insert((*task_id, *date), occurrence.apply(change, op.hlc));
+            }
         }
     }
     (
@@ -202,6 +240,7 @@ fn expected_state(ops: &[Op]) -> State {
         entries.into_values().collect(),
         tags.into_values().collect(),
         folders.into_values().collect(),
+        occurrences.into_values().collect(),
     )
 }
 
@@ -231,11 +270,12 @@ proptest! {
     ) {
         let snapshot = replay(LogId(1), &store_all(&batches));
 
-        let (tasks, time_entries, tags, folders) = expected_state(&ops);
+        let (tasks, time_entries, tags, folders, occurrences) = expected_state(&ops);
         prop_assert_eq!(snapshot.tasks, tasks);
         prop_assert_eq!(snapshot.time_entries, time_entries);
         prop_assert_eq!(snapshot.tags, tags);
         prop_assert_eq!(snapshot.folders, folders);
+        prop_assert_eq!(snapshot.occurrences, occurrences);
         let distinct = u64::try_from(ops.len()).unwrap();
         prop_assert_eq!(snapshot.seq, (distinct > 0).then_some(Seq(distinct)));
     }

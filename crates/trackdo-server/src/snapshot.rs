@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use trackdo_core::folder::Folder;
+use trackdo_core::occurrence::Occurrence;
 use trackdo_core::op::{LogId, Op, OpTarget, Seq};
 use trackdo_core::replica::Snapshot;
 use trackdo_core::tag::Tag;
@@ -10,12 +11,14 @@ use trackdo_core::task::Task;
 use trackdo_core::time_entry::TimeEntry;
 
 /// Applies `log`, the ops of the log `log_id` in sequence order, to empty
-/// state. Tasks, time entries, tags and folders come out ordered by id.
+/// state. Tasks, time entries, tags and folders come out ordered by id,
+/// occurrences by task and date.
 pub fn replay(log_id: LogId, log: &[(Seq, Op)]) -> Snapshot {
     let mut tasks = BTreeMap::new();
     let mut entries = BTreeMap::new();
     let mut tags = BTreeMap::new();
     let mut folders = BTreeMap::new();
+    let mut occurrences = BTreeMap::new();
     for (_, op) in log {
         match &op.target {
             OpTarget::Task { task_id, change } => {
@@ -46,6 +49,17 @@ pub fn replay(log_id: LogId, log: &[(Seq, Op)]) -> Snapshot {
                     .unwrap_or_else(|| Folder::empty(*folder_id));
                 folders.insert(*folder_id, folder.apply(change, op.hlc));
             }
+            OpTarget::Occurrence {
+                task_id,
+                date,
+                change,
+            } => {
+                let key = (*task_id, *date);
+                let occurrence = occurrences
+                    .remove(&key)
+                    .unwrap_or_else(|| Occurrence::empty(*task_id, *date));
+                occurrences.insert(key, occurrence.apply(change, op.hlc));
+            }
         }
     }
     Snapshot {
@@ -54,14 +68,17 @@ pub fn replay(log_id: LogId, log: &[(Seq, Op)]) -> Snapshot {
         time_entries: entries.into_values().collect(),
         tags: tags.into_values().collect(),
         folders: folders.into_values().collect(),
+        occurrences: occurrences.into_values().collect(),
         seq: log.last().map(|(seq, _)| *seq),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use trackdo_core::date::Date;
     use trackdo_core::folder::{Folder, FolderChange, FolderId, FolderName};
     use trackdo_core::hlc::{DeviceId, Hlc};
+    use trackdo_core::occurrence::{Occurrence, OccurrenceChange, Outcome, Resolution};
     use trackdo_core::op::{LogId, Op, OpId, Seq};
     use trackdo_core::replica::Snapshot;
     use trackdo_core::tag::{Tag, TagChange, TagId, TagName};
@@ -107,6 +124,7 @@ mod tests {
                 time_entries: Vec::new(),
                 tags: Vec::new(),
                 folders: Vec::new(),
+                occurrences: Vec::new(),
                 seq: None,
             }
         );
@@ -238,5 +256,48 @@ mod tests {
         ];
         assert_eq!(snapshot.folders, expected);
         assert!(snapshot.tags.is_empty());
+    }
+
+    fn resolved(outcome: Outcome) -> OccurrenceChange {
+        OccurrenceChange::Resolution(Resolution {
+            outcome,
+            at: Timestamp(5),
+        })
+    }
+
+    fn occurrence_op(seq: u64, task: u128, day: u8, wall: u64, outcome: Outcome) -> (Seq, Op) {
+        let date = Date::new(2026, 11, day).unwrap();
+        let op = Op::occurrence(
+            OpId(seq.into()),
+            TaskId(task),
+            date,
+            at(wall),
+            resolved(outcome),
+        );
+        (Seq(seq), op)
+    }
+
+    #[test]
+    fn applies_occurrence_writes_in_task_and_date_order() {
+        let log = [
+            occurrence_op(1, 2, 2, 10, Outcome::Done),
+            occurrence_op(2, 1, 9, 10, Outcome::Done),
+            occurrence_op(3, 1, 2, 20, Outcome::Skipped),
+            occurrence_op(4, 1, 2, 10, Outcome::Done),
+        ];
+
+        let snapshot = replay(&log);
+
+        let occurrence = |task, day, wall, outcome| {
+            Occurrence::empty(TaskId(task), Date::new(2026, 11, day).unwrap())
+                .apply(&resolved(outcome), at(wall))
+        };
+        let expected = [
+            occurrence(1, 2, 20, Outcome::Skipped),
+            occurrence(1, 9, 10, Outcome::Done),
+            occurrence(2, 2, 10, Outcome::Done),
+        ];
+        assert_eq!(snapshot.occurrences, expected);
+        assert!(snapshot.tasks.is_empty());
     }
 }
