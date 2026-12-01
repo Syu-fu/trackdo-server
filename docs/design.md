@@ -5,15 +5,17 @@ resolution (LWW), timer healing and the "one running timer" rule all live in
 the clients through [trackdo-core](https://github.com/Syu-fu/trackdo-core).
 The server never holds a `Replica`; replaying the log to build a snapshot is
 its only use of domain logic (`Task::apply` / `TimeEntry::apply` /
-`Tag::apply` / `Folder::apply`).
+`Tag::apply` / `Folder::apply` / `Occurrence::apply`).
 
-The wire format is `trackdo-protocol` v0.8.0 (`PROTOCOL_VERSION = 8`).
+The wire format is `trackdo-protocol` v0.9.0 (`PROTOCOL_VERSION = 9`).
 Subtask trees, cycle breaking, hidden deleted tags, the next occurrence of a
 recurring task, the time spent per occurrence, the folder a subtask is listed
-in and what pausing does to due dates are derived on the clients too; the
-server stores and replays task, time entry, tag and folder ops alike.
-Completing, pausing and resuming a recurring task arrive as ordinary `due`,
-`scheduled_at`, `status`, `occurrence_start` and `paused` writes.
+in, what pausing does to due dates, and how many occurrences were done,
+skipped or missed are derived on the clients too; the server stores and
+replays task, time entry, tag, folder and occurrence ops alike. Completing,
+skipping, pausing and resuming a recurring task arrive as ordinary `due`,
+`scheduled_at`, `status`, `occurrence_start` and `paused` writes, plus an
+occurrence `resolution` write.
 
 ## Authentication
 
@@ -30,10 +32,10 @@ Completing, pausing and resuming a recurring task arrive as ordinary `due`,
 
 ## Protocol version
 
-- Authenticated requests must send `Trackdo-Protocol: 8`. A missing or
+- Authenticated requests must send `Trackdo-Protocol: 9`. A missing or
   different value is rejected with `400 unsupported_protocol_version`.
   Authentication is checked first.
-- Every response carries `Trackdo-Protocol: 8`, so a client can tell whether
+- Every response carries `Trackdo-Protocol: 9`, so a client can tell whether
   the app or the server needs updating.
 - Only an exact match is accepted.
 
@@ -80,7 +82,7 @@ the log they know; a position in another log is refused, so they resync.
 
 ### `GET /healthz`
 
-Unauthenticated. Returns `{"status":"ok","protocol_version":8}` so apps can
+Unauthenticated. Returns `{"status":"ok","protocol_version":9}` so apps can
 check the URL and compatibility before asking for a token.
 
 ### `POST /ops`
@@ -124,9 +126,10 @@ Server-sent events of every op after a position, in `seq` order.
 ### `GET /snapshot`
 
 Returns `SnapshotDto`: the log replayed in `seq` order with `Task::apply` /
-`TimeEntry::apply` / `Tag::apply` / `Folder::apply`, with the log's `log_id`
-and `seq` set to the newest `seq` (`null` for an empty log). Each kind of
-entity is ordered by id. It is computed on every request;
+`TimeEntry::apply` / `Tag::apply` / `Folder::apply` / `Occurrence::apply`,
+with the log's `log_id` and `seq` set to the newest `seq` (`null` for an
+empty log). Each kind of entity is ordered by id, occurrences by task and
+date. It is computed on every request;
 there is no cache.
 
 ## Storage
@@ -144,16 +147,19 @@ CREATE TABLE ops (
   hlc_wall_ms INTEGER NOT NULL,
   hlc_counter INTEGER NOT NULL,
   hlc_device  BLOB    NOT NULL,
-  target      TEXT    NOT NULL,   -- 'task' | 'time_entry' | 'tag' | 'folder'
-  task_id     BLOB,               -- task and time entry ops
+  target      TEXT    NOT NULL,   -- 'task' | 'time_entry' | 'tag' | 'folder' | 'occurrence'
+  task_id     BLOB,               -- task, time entry and occurrence ops
   entry_id    BLOB,               -- time entry ops
   tag_id      BLOB,               -- tag ops, and the tag of a task 'tag' op
   folder_id   BLOB,               -- folder ops
+  occurrence_date TEXT,           -- occurrence ops: the date it was due, YYYY-MM-DD
   field       TEXT    NOT NULL,
   value_text  TEXT,               -- title, status, priority, note, due, tag and
                                   -- folder names and colors, folder position,
-                                  -- recurrence rule; NULL = cleared
-  value_int   INTEGER,            -- times in ms, estimates in minutes, flags as 0/1;
+                                  -- recurrence rule, occurrence outcome
+                                  -- ('done' | 'skipped'); NULL = cleared
+  value_int   INTEGER,            -- times in ms (an occurrence's decision time too),
+                                  -- estimates in minutes, flags as 0/1;
                                   -- NULL stop = running, NULL estimate = cleared
   value_id    BLOB,               -- parent, a task's folder; NULL = top level, none
   recurrence_start TEXT,          -- a recurrence's first occurrence, YYYY-MM-DD
@@ -172,8 +178,8 @@ CREATE INDEX ops_entry ON ops (user_id, entry_id, seq) WHERE entry_id IS NOT NUL
   `ops_entry`. Mismatches within a single batch are rejected too.
 - `u64` values (HLC wall time, timestamps) are bit-cast to `i64`, which is
   lossless; SQL never orders by them. Occurrence starts are such timestamps,
-  and estimates whole minutes from 1 to 60,000. Due dates are stored as
-  `YYYY-MM-DD`, tag and folder colors by their wire name (`red`, ...,
+  and estimates whole minutes from 1 to 60,000. Due dates and occurrence
+  dates are stored as `YYYY-MM-DD`, tag and folder colors by their wire name (`red`, ...,
   `gray`), folder positions as their base-62 digits. A recurrence keeps its
   rule in canonical form in `value_text`; stopping it leaves all three
   columns `NULL`.
@@ -185,8 +191,9 @@ CREATE INDEX ops_entry ON ops (user_id, entry_id, seq) WHERE entry_id IS NOT NUL
   served.
 - Migrations `0002` (trackdo-core v0.4.0), `0003` (v0.5.0, tag colors),
   `0004` (v0.6.0, recurrences), `0005` (v0.7.0, estimates and occurrence
-  starts) and `0006` (v0.8.0, paused tasks and folders) each rebuilt `ops`, since SQLite cannot change a `CHECK` in place,
-  and copied every existing row unchanged. A build script rebuilds the server
+  starts), `0006` (v0.8.0, paused tasks and folders) and `0007` (v0.9.0,
+  occurrence records) each rebuilt `ops`, since SQLite cannot change a
+  `CHECK` in place, and copied every existing row unchanged. A build script rebuilds the server
   when a migration changes, as `sqlx::migrate!` embeds them.
 
 ### Not done (yet)
