@@ -20,6 +20,17 @@ cargo run --release
 Other settings (listen address, database path, log filter) are listed in
 [docs/design.md](docs/design.md#deployment-and-configuration).
 
+### Calendar feed
+
+Dated tasks can be subscribed to from calendar apps. The feed URL carries a
+separate token that only reads the feed:
+
+```sh
+CALENDAR_TOKEN=$(openssl rand -hex 32)
+export TRACKDO_CALENDAR_TOKEN_HASHES=$(printf %s "$CALENDAR_TOKEN" | shasum -a 256 | cut -d' ' -f1)
+# subscribe to https://<server>/calendar.ics?token=$CALENDAR_TOKEN
+```
+
 ### Container
 
 Pushing a `v*` tag publishes `ghcr.io/syu-fu/trackdo-server` for linux/amd64

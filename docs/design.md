@@ -19,8 +19,8 @@ occurrence `resolution` write.
 
 ## Authentication
 
-- Every endpoint except `GET /healthz` requires `Authorization: Bearer <token>`,
-  including the event stream. Web clients read SSE through `fetch` streaming
+- Every endpoint except `GET /healthz` and `GET /calendar.ics` requires
+  `Authorization: Bearer <token>`, including the event stream. Web clients read SSE through `fetch` streaming
   rather than `EventSource`, which cannot set headers.
 - Tokens are static. `TRACKDO_TOKEN_HASHES` lists their SHA-256 digests (hex,
   comma-separated), typically one per device. Tokens are compared by digest in
@@ -28,6 +28,10 @@ occurrence `resolution` write.
 - Clients never send a user id. Every token currently maps to the single
   default user (`users.id = 1`); the schema is already keyed by user so tokens
   can move to a table when more users are needed.
+- Calendar tokens, listed by digest in `TRACKDO_CALENDAR_TOKEN_HASHES`, only
+  read `GET /calendar.ics`. Calendar apps subscribe by URL and cannot send
+  headers, so these tokens travel in the URL; keeping them apart means a
+  leaked feed URL never grants writes. API tokens do not open the feed.
 - Apps are configured with the server URL and a token.
 
 ## Protocol version
@@ -132,6 +136,28 @@ empty log). Each kind of entity is ordered by id, occurrences by task and
 date. It is computed on every request;
 there is no cache.
 
+### `GET /calendar.ics?token=<calendar token>`
+
+The tasks as an iCalendar (RFC 5545) feed for calendar apps to subscribe
+to, `text/calendar; charset=utf-8`. The token is a calendar token (see
+Authentication); a missing or unknown one gets `401 unauthorized`. No
+`Trackdo-Protocol` header is needed. It is rebuilt from the log on every
+request.
+
+- Calendar apps show events, not to-dos, so each dated task is a `VEVENT`
+  with `UID` `<task id>@trackdo`, its title as `SUMMARY` and its note as
+  `DESCRIPTION`. Events are `TRANSP:TRANSPARENT`, so tasks never block
+  free/busy time.
+- A recurring task with a due date is an all-day event on that date
+  repeating with its rule (`RRULE`), its `COUNT` reduced to the occurrences
+  left from that date. A rule counted from completion is written as is, so
+  the calendar shows dates as if each occurrence were done on time.
+- Otherwise a scheduled task is a timed event at `scheduled_at` (UTC) lasting
+  its estimate, or 30 minutes without one, and a task with only a due date
+  an all-day event.
+- Done tasks stay, their summary starting with `✓`. Undated tasks, deleted
+  tasks and tasks below a deleted one are left out (`Hierarchy::is_deleted`).
+
 ## Storage
 
 SQLite in WAL mode through sqlx, using runtime queries (no compile-time
@@ -213,6 +239,7 @@ the hosting platform is not decided yet.
 | `TRACKDO_LISTEN` | `127.0.0.1:8080` | Listen address (`0.0.0.0:8080` in containers) |
 | `TRACKDO_DATABASE` | `trackdo.db` | SQLite file, created if missing |
 | `TRACKDO_TOKEN_HASHES` | required | Comma-separated SHA-256 hex digests; startup fails if empty |
+| `TRACKDO_CALENDAR_TOKEN_HASHES` | empty (feed answers 401) | Comma-separated SHA-256 hex digests of tokens that only read `GET /calendar.ics` |
 | `TRACKDO_CORS_ORIGINS` | empty (no CORS) | Comma-separated origins allowed for web clients, exactly as browsers send them (`https://app.example`, no path) |
 | `RUST_LOG` | `info` | Log filter |
 
